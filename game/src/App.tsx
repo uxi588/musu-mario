@@ -1,5 +1,14 @@
+import { Capacitor } from '@capacitor/core'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Game, type Hud, type Input } from './game/engine'
+import {
+  dragThresholds,
+  resetProgress,
+  saveSettings,
+  settings,
+  stats,
+  type Sensitivity,
+} from './game/settings'
 
 const FACE = (n: string) => `${import.meta.env.BASE_URL}faces/${n}.png`
 const pad = (n: number, l: number) => String(n).padStart(l, '0')
@@ -10,19 +19,17 @@ const INITIAL: Hud = { score: 0, coins: 0, lives: 3, time: 200, status: 'title',
  * Full-screen gesture surface (no on-screen buttons):
  *  - Left half : touch and drag left/right to move (drag further to run)
  *  - Right half: tap to jump (hold to jump higher)
- *  - Two fingers on the right half: pause
+ *  - Two fingers on the jump half: pause
+ *  (halves are swapped in left-handed mode)
  */
 function TouchSurface({ game, onPause }: { game: React.RefObject<Game | null>; onPause: () => void }) {
   const moves = useRef(new Map<number, { x0: number }>())
   const jumps = useRef(new Set<number>())
-  const DEAD = 14
-  const RUN = 64
-  const STICK = 96
-
   const apply = (id: number, x: number) => {
     const g = game.current
     const m = moves.current.get(id)
     if (!g || !m) return
+    const { dead: DEAD, run: RUN, stick: STICK } = dragThresholds()
     let dx = x - m.x0
     if (dx > STICK) { m.x0 = x - STICK; dx = STICK }
     if (dx < -STICK) { m.x0 = x + STICK; dx = -STICK }
@@ -44,7 +51,8 @@ function TouchSurface({ game, onPause }: { game: React.RefObject<Game | null>; o
     const g = game.current
     if (!g) return
     const rect = e.currentTarget.getBoundingClientRect()
-    if (e.clientX - rect.left < rect.width / 2) {
+    const onLeft = e.clientX - rect.left < rect.width / 2
+    if (onLeft !== settings.leftHanded) {
       moves.current.set(e.pointerId, { x0: e.clientX })
     } else {
       if (jumps.current.size > 0) {
@@ -80,8 +88,12 @@ function TouchSurface({ game, onPause }: { game: React.RefObject<Game | null>; o
       onContextMenu={(e) => e.preventDefault()}
     >
       <div className="touch-hint pointer-events-none absolute inset-x-0 bottom-[6%] flex font-pixel text-[clamp(7px,1.8vmin,12px)] text-white/90 drop-shadow-[2px_2px_0_rgba(0,0,0,0.7)]">
-        <div className="w-1/2 text-center">◀ DRAG TO MOVE ▶<br /><span className="text-white/60">FAR = RUN</span></div>
-        <div className="w-1/2 text-center">TAP TO JUMP<br /><span className="text-white/60">2 FINGERS = PAUSE</span></div>
+        <div className="w-1/2 text-center">
+          {settings.leftHanded ? <>TAP TO JUMP<br /><span className="text-white/60">2 FINGERS = PAUSE</span></> : <>◀ DRAG TO MOVE ▶<br /><span className="text-white/60">FAR = RUN</span></>}
+        </div>
+        <div className="w-1/2 text-center">
+          {settings.leftHanded ? <>◀ DRAG TO MOVE ▶<br /><span className="text-white/60">FAR = RUN</span></> : <>TAP TO JUMP<br /><span className="text-white/60">2 FINGERS = PAUSE</span></>}
+        </div>
       </div>
     </div>
   )
@@ -98,6 +110,20 @@ function Panel({ children, onTap }: { children: React.ReactNode; onTap: () => vo
 }
 
 // Label only: the whole Panel is tappable, so no separate button handler is needed.
+function SettingsLink({ onOpen }: { onOpen: () => void }) {
+  return (
+    <button
+      onClick={(e) => {
+        e.stopPropagation()
+        onOpen()
+      }}
+      className="rounded border-2 border-white/40 bg-white/10 px-[1.2em] py-[0.6em] text-[clamp(7px,1.8vmin,12px)] text-white active:bg-white/30"
+    >
+      SETTINGS
+    </button>
+  )
+}
+
 function Btn({ children }: { children: React.ReactNode }) {
   return (
     <div className="blink rounded-md border-b-4 border-red-900 bg-red-500 px-[1.4em] py-[0.8em] text-[clamp(10px,2.4vmin,18px)] text-white shadow-lg">
@@ -106,16 +132,122 @@ function Btn({ children }: { children: React.ReactNode }) {
   )
 }
 
+const LEVELS = [0, 0.25, 0.5, 0.75, 1]
+const nextLevel = (v: number) => LEVELS.find((l) => l > v + 0.001) ?? 0
+const SENS: Sensitivity[] = ['low', 'medium', 'high']
+const fmtTime = (s: number) => (s >= 3600 ? `${Math.floor(s / 3600)}H ${Math.floor((s % 3600) / 60)}M` : `${Math.floor(s / 60)}M ${s % 60}S`)
+
+function Row({ label, value, onClick }: { label: string; value: string; onClick: () => void }) {
+  return (
+    <button
+      onClick={onClick}
+      className="flex w-full items-center justify-between gap-2 rounded border-b-2 border-slate-700 bg-slate-800/80 px-[0.8em] py-[0.55em] text-left active:bg-slate-600"
+    >
+      <span>{label}</span>
+      <span className="text-amber-300">{value}</span>
+    </button>
+  )
+}
+
+function SettingsScreen({ game, onClose }: { game: React.RefObject<Game | null>; onClose: () => void }) {
+  const [, force] = useState(0)
+  const [confirm, setConfirm] = useState(false)
+  const native = Capacitor.isNativePlatform()
+  const canFullscreen = !native && typeof document !== 'undefined' && document.fullscreenEnabled
+
+  const change = (fn: () => void) => {
+    fn()
+    saveSettings()
+    game.current?.sfx.applySettings()
+    force((n) => n + 1)
+  }
+  const pct = (v: number) => `${Math.round(v * 100)}%`
+
+  return (
+    <div className="absolute inset-0 z-40 flex flex-col bg-slate-950/95 p-[3%] font-pixel text-[clamp(6px,1.7vmin,11px)] text-white">
+      <h2 className="mb-[1.5%] text-center text-[clamp(10px,3vmin,22px)] text-amber-300">SETTINGS</h2>
+      <div className="grid min-h-0 flex-1 grid-cols-2 gap-x-[3%] gap-y-[1.2%] overflow-hidden">
+        <div className="flex flex-col gap-[1.2vmin]">
+          <Row label="MUSIC" value={pct(settings.music)} onClick={() => change(() => (settings.music = nextLevel(settings.music)))} />
+          <Row label="EFFECTS" value={pct(settings.sfx)} onClick={() => change(() => (settings.sfx = nextLevel(settings.sfx)))} />
+          <Row label="MUTE ALL" value={settings.muted ? 'ON' : 'OFF'} onClick={() => change(() => (settings.muted = !settings.muted))} />
+          <Row label="FUNNY VOICES" value={settings.voice ? 'ON' : 'OFF'} onClick={() => change(() => (settings.voice = !settings.voice))} />
+          <Row
+            label="VIBRATION"
+            value={settings.haptics ? 'ON' : 'OFF'}
+            onClick={() =>
+              change(() => {
+                settings.haptics = !settings.haptics
+                if (settings.haptics) navigator.vibrate?.(40)
+              })
+            }
+          />
+          <Row label="LEFT-HANDED" value={settings.leftHanded ? 'ON' : 'OFF'} onClick={() => change(() => (settings.leftHanded = !settings.leftHanded))} />
+          <Row
+            label="TOUCH SENSITIVITY"
+            value={settings.sensitivity.toUpperCase()}
+            onClick={() => change(() => (settings.sensitivity = SENS[(SENS.indexOf(settings.sensitivity) + 1) % SENS.length]))}
+          />
+          {canFullscreen && (
+            <Row
+              label="FULLSCREEN"
+              value={document.fullscreenElement ? 'ON' : 'OFF'}
+              onClick={() => {
+                if (document.fullscreenElement) void document.exitFullscreen()
+                else void document.documentElement.requestFullscreen?.().catch(() => {})
+                setTimeout(() => force((n) => n + 1), 300)
+              }}
+            />
+          )}
+        </div>
+        <div className="flex flex-col gap-[1.2vmin]">
+          <div className="rounded bg-slate-800/80 px-[0.8em] py-[0.6em] leading-[1.9]">
+            <div className="mb-1 text-amber-300">YOUR PROGRESS (SAVED)</div>
+            <div className="flex justify-between"><span>BEST SCORE</span><span>{pad(game.current?.bestScore ?? 0, 6)}</span></div>
+            <div className="flex justify-between"><span>GAMES PLAYED</span><span>{stats.games}</span></div>
+            <div className="flex justify-between"><span>LEVELS CLEARED</span><span>{stats.wins}</span></div>
+            <div className="flex justify-between"><span>DEATHS</span><span>{stats.deaths}</span></div>
+            <div className="flex justify-between"><span>COINS COLLECTED</span><span>{stats.coins}</span></div>
+            <div className="flex justify-between"><span>ENEMIES STOMPED</span><span>{stats.stomps}</span></div>
+            <div className="flex justify-between"><span>TIME PLAYED</span><span>{fmtTime(stats.playSeconds)}</span></div>
+          </div>
+          <button
+            onClick={() => {
+              if (!confirm) return setConfirm(true)
+              resetProgress()
+              game.current?.resetBest()
+              setConfirm(false)
+              force((n) => n + 1)
+            }}
+            className={`rounded border-b-2 px-[0.8em] py-[0.55em] ${confirm ? 'border-red-900 bg-red-600' : 'border-slate-700 bg-slate-800/80'}`}
+          >
+            {confirm ? 'TAP AGAIN TO CONFIRM' : 'RESET PROGRESS'}
+          </button>
+        </div>
+      </div>
+      <button
+        onClick={onClose}
+        className="mx-auto mt-[1.5%] rounded-md border-b-4 border-red-900 bg-red-500 px-[2em] py-[0.7em] text-[clamp(8px,2.2vmin,16px)] active:translate-y-0.5"
+      >
+        BACK
+      </button>
+    </div>
+  )
+}
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const gameRef = useRef<Game | null>(null)
   const [hud, setHud] = useState<Hud>(INITIAL)
-  const [muted, setMuted] = useState(false)
+  const [muted, setMuted] = useState(settings.muted)
+  const [showSettings, setShowSettings] = useState(false)
+  const settingsOpen = useRef(false)
+  settingsOpen.current = showSettings
   const touch = typeof window !== 'undefined' && (navigator.maxTouchPoints > 0 || 'ontouchstart' in window)
 
   useEffect(() => {
     const g = new Game(canvasRef.current!, setHud)
     gameRef.current = g
+    g.sfx.applySettings()
     return () => {
       g.destroy()
       gameRef.current = null
@@ -124,7 +256,7 @@ export default function App() {
 
   const act = useCallback(() => {
     const g = gameRef.current
-    if (!g) return
+    if (!g || settingsOpen.current) return
     if (g.status === 'title' || g.status === 'gameover' || g.status === 'won') g.start()
     else if (g.status === 'paused') g.resume()
   }, [])
@@ -139,6 +271,11 @@ export default function App() {
     const down = (e: KeyboardEvent) => {
       const g = gameRef.current
       if (!g) return
+      if (e.code === 'Escape' && settingsOpen.current) {
+        setShowSettings(false)
+        return
+      }
+      if (settingsOpen.current) return
       if (map[e.code]) {
         g.input[map[e.code]] = true
         e.preventDefault()
@@ -164,6 +301,8 @@ export default function App() {
   const toggleMute = () => {
     setMuted((m) => {
       gameRef.current?.setMuted(!m)
+      settings.muted = !m
+      saveSettings()
       return !m
     })
   }
@@ -181,7 +320,8 @@ export default function App() {
 
         {/* HUD */}
         {hud.status !== 'title' && (
-          <div className={`pointer-events-none absolute inset-x-0 top-0 z-10 flex items-start justify-between px-[3%] pt-[1.8%] font-pixel ${hudText}`}>
+          <div style={{ paddingLeft: 'max(3%, env(safe-area-inset-left))', paddingRight: 'max(3%, env(safe-area-inset-right))' }}
+            className={`pointer-events-none absolute inset-x-0 top-0 z-10 flex items-start justify-between pt-[1.8%] font-pixel ${hudText}`}>
             <div>
               <div className="text-amber-300">MUSU</div>
               <div>{pad(hud.score, 6)}</div>
@@ -232,6 +372,8 @@ export default function App() {
           </div>
         )}
 
+        {showSettings && <SettingsScreen game={gameRef} onClose={() => setShowSettings(false)} />}
+
         {/* Screens */}
         {hud.status === 'title' && (
           <Panel onTap={act}>
@@ -241,6 +383,7 @@ export default function App() {
             </h1>
             <Btn>{touch ? 'TAP TO START' : 'PRESS START'}</Btn>
             {hud.best > 0 && <p className="text-[clamp(7px,1.8vmin,12px)] text-amber-200">BEST {pad(hud.best, 6)}</p>}
+            <SettingsLink onOpen={() => setShowSettings(true)} />
             <p className="text-[clamp(6px,1.5vmin,10px)] leading-relaxed text-slate-300">
               {touch ? 'DRAG LEFT SIDE TO MOVE · TAP RIGHT SIDE TO JUMP' : 'ARROWS / WASD MOVE · SPACE JUMP · SHIFT RUN · P PAUSE'}
             </p>
@@ -251,6 +394,7 @@ export default function App() {
           <Panel onTap={act}>
             <h2 className="text-[clamp(14px,4.5vmin,32px)]">PAUSED</h2>
             <Btn>RESUME</Btn>
+            <SettingsLink onOpen={() => setShowSettings(true)} />
           </Panel>
         )}
 

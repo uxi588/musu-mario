@@ -1,3 +1,5 @@
+import { buzz, settings } from './settings';
+
 export type SfxName = 'jump' | 'coin' | 'stomp' | 'bump' | 'break' | 'die' | 'win' | 'power' | 'hurt';
 
 const MELODY: (number | null)[][] = [
@@ -12,6 +14,10 @@ export class Sfx {
   muted = false;
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
+  private sfxBus: GainNode | null = null;
+  private musicBus: GainNode | null = null;
+  /** Where new sounds are routed (sfx bus by default, music bus while scheduling the tune). */
+  private out: GainNode | null = null;
   private timer = 0;
   private step = 0;
   private nextTime = 0;
@@ -27,8 +33,29 @@ export class Sfx {
       this.master = this.ctx.createGain();
       this.master.gain.value = this.muted ? 0 : 0.7;
       this.master.connect(this.ctx.destination);
+      this.sfxBus = this.ctx.createGain();
+      this.musicBus = this.ctx.createGain();
+      this.sfxBus.connect(this.master);
+      this.musicBus.connect(this.master);
+      this.out = this.sfxBus;
+      this.applySettings();
     }
     if (this.ctx.state === 'suspended') void this.ctx.resume();
+  }
+
+  /** Re-read volume settings (called when the player changes them). */
+  applySettings() {
+    this.muted = settings.muted;
+    if (this.master) this.master.gain.value = this.muted ? 0 : 0.7;
+    if (this.sfxBus) this.sfxBus.gain.value = settings.sfx;
+    if (this.musicBus) this.musicBus.gain.value = settings.music;
+    if (this.muted || !settings.voice) {
+      try {
+        window.speechSynthesis?.cancel();
+      } catch {
+        /* ignore */
+      }
+    }
   }
 
   setMuted(m: boolean) {
@@ -46,7 +73,7 @@ export class Sfx {
     g.gain.setValueAtTime(vol, start);
     g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
     o.connect(g);
-    g.connect(this.master);
+    g.connect(this.out ?? this.master);
     o.start(start);
     o.stop(start + dur + 0.02);
   }
@@ -68,7 +95,7 @@ export class Sfx {
     g.gain.setValueAtTime(vol, start);
     g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
     o.connect(g);
-    g.connect(this.master);
+    g.connect(this.out ?? this.master);
     o.start(start);
     lfo.start(start);
     o.stop(start + dur + 0.02);
@@ -93,7 +120,7 @@ export class Sfx {
     g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
     src.connect(f);
     f.connect(g);
-    g.connect(this.master);
+    g.connect(this.out ?? this.master);
     src.start(start);
   }
 
@@ -103,7 +130,7 @@ export class Sfx {
   private say(text: string, pitch: number, rate = 1.1, lang = 'en-US', force = true) {
     try {
       const s = window.speechSynthesis;
-      if (!s || this.muted) return;
+      if (!s || this.muted || !settings.voice) return;
       const now = performance.now();
       if (!force && (s.speaking || now - this.lastSay < 2500)) return;
       this.lastSay = now;
@@ -162,7 +189,7 @@ export class Sfx {
       b.connect(fg);
       fg.connect(g);
     }
-    g.connect(this.master);
+    g.connect(this.out ?? this.master);
     this.noise(t, 0.08, 0.15, 3500, 1); // the "f" breath at the front
     o.start(t);
     lfo.start(t);
@@ -170,6 +197,7 @@ export class Sfx {
     lfo.stop(t + dur + 0.05);
   }
   play(name: SfxName) {
+    buzz(name);
     if (!this.ctx || this.muted) return;
     const t = this.ctx.currentTime;
     const r = 0.9 + Math.random() * 0.25; // random pitch so repeats never sound the same
@@ -249,8 +277,10 @@ export class Sfx {
       const i = this.step % 16;
       const note = MELODY[bar][i];
       if (!this.muted) {
+        this.out = this.musicBus;
         if (note !== null) this.tone(261.63 * 2 ** (note / 12), this.nextTime, stepDur * 1.6, 'square', 0.035);
         if (i % 4 === 0) this.tone(261.63 * 2 ** (BASS[bar] / 12), this.nextTime, stepDur * 3, 'triangle', 0.09);
+        this.out = this.sfxBus;
       }
       this.nextTime += stepDur;
       this.step++;

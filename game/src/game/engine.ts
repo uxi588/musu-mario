@@ -1,5 +1,6 @@
 import { COLS, ROWS, T, TS, VH, VW, buildLevel, type Level } from './level';
 import { Sfx } from './audio';
+import { bumpStat } from './settings';
 
 const RES = 2;
 const GRAVITY = 0.6;
@@ -195,6 +196,7 @@ export class Game {
   private time = START_TIME;
   private timeAcc = 0;
   private best = 0;
+  private playTicks = 0;
   private shield = false;
   private invuln = 0;
   private hurtTimer = 0;
@@ -286,6 +288,7 @@ export class Game {
 
   start() {
     this.sfx.unlock();
+    bumpStat('games');
     this.score = 0;
     this.coinCount = 0;
     this.lives = 3;
@@ -322,6 +325,15 @@ export class Game {
     else if (this.status === 'paused') this.resume();
   }
 
+  get bestScore() {
+    return this.best;
+  }
+
+  resetBest() {
+    this.best = 0;
+    this.emit(true);
+  }
+
   setMuted(m: boolean) {
     this.sfx.setMuted(m);
   }
@@ -348,6 +360,10 @@ export class Game {
     this.acc += Math.min(100, now - this.last);
     this.last = now;
     while (this.acc >= 1000 / 60) {
+      if (this.status === 'playing' && ++this.playTicks >= 60) {
+        this.playTicks = 0;
+        bumpStat('playSeconds');
+      }
       this.step();
       this.acc -= 1000 / 60;
     }
@@ -530,6 +546,7 @@ export class Game {
         }
       }
       this.status = 'won';
+      bumpStat('wins');
       this.emit();
     }
     const target = Math.min(Math.max(0, p.x - VW * 0.4), COLS * TS - VW);
@@ -539,6 +556,7 @@ export class Game {
   private kill() {
     if (this.status !== 'playing') return;
     this.status = 'dying';
+    bumpStat('deaths');
     this.deathTimer = 0;
     this.p.vy = -11;
     this.p.vx = 0;
@@ -618,6 +636,7 @@ export class Game {
           this.addScore(100, e.x, e.y);
           this.burst(e.x + e.w / 2, e.y + e.h / 2, '#f3c25b', 8, 'spark');
           this.sfx.play('stomp');
+          bumpStat('stomps');
         } else this.hurt();
       }
     }
@@ -630,6 +649,7 @@ export class Game {
       if (Math.abs(c.x - (p.x + p.w / 2)) < 18 && Math.abs(c.y - (p.y + p.h / 2)) < 28) {
         c.got = true;
         this.coinCount++;
+        bumpStat('coins');
         this.happyTimer = 30;
         this.addScore(100, c.x - 10, c.y - 10);
         this.sfx.play('coin');
@@ -666,6 +686,7 @@ export class Game {
         this.sfx.play('bump');
       } else {
         this.coinCount++;
+        bumpStat('coins');
         this.addScore(200, tx * TS, ty * TS - 8);
         this.particles.push({ x: tx * TS + 16, y: ty * TS - 4, vx: 0, vy: -9, life: 36, max: 36, color: '#ffd23f', size: 7, kind: 'coin' });
         this.sfx.play('coin');
