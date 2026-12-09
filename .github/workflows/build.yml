@@ -74,6 +74,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp game/android/app/build/outputs/apk/debug/app-debug.apk musu-mario.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk musu-mario.apk
           gh release delete latest --yes --cleanup-tag || true
           gh release create latest musu-mario.apk --title "Musu Mario (latest APK)" --notes "Debug APK built from commit ${GITHUB_SHA::7}. Enable 'install unknown apps' on your phone to install."
