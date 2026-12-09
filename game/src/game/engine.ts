@@ -1,4 +1,4 @@
-import { COLS, ROWS, T, TS, VH, VW, buildLevel, type Level } from './level';
+import { COLS, ROWS, T, TS, VH, VW, buildLevel, setViewWidth, type Level } from './level';
 import { Sfx } from './audio';
 import { bumpStat } from './settings';
 
@@ -223,9 +223,23 @@ export class Game {
   };
 
   private onHud: (h: Hud) => void;
+  private canvas: HTMLCanvasElement;
+
+  /** Fit the world to the screen: keep full height, widen/narrow the visible width to match the aspect ratio. */
+  resize(aspect: number) {
+    const w = Math.round(Math.min(1000, Math.max(480, VH * aspect)));
+    if (w === VW) return;
+    setViewWidth(w);
+    this.canvas.width = VW * RES;
+    this.canvas.height = VH * RES;
+    this.ctx.imageSmoothingEnabled = true;
+    this.ctx.imageSmoothingQuality = 'high';
+    this.cam = Math.min(this.cam, Math.max(0, COLS * TS - VW));
+  }
 
   constructor(canvas: HTMLCanvasElement, onHud: (h: Hud) => void) {
     this.onHud = onHud;
+    this.canvas = canvas;
     canvas.width = VW * RES;
     canvas.height = VH * RES;
     this.ctx = canvas.getContext('2d')!;

@@ -1,3 +1,4 @@
+import { App as CapApp } from '@capacitor/app'
 import { Capacitor } from '@capacitor/core'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Game, type Hud, type Input } from './game/engine'
@@ -124,6 +125,83 @@ function SettingsLink({ onOpen }: { onOpen: () => void }) {
   )
 }
 
+interface InstallEvent extends Event {
+  prompt: () => Promise<void>
+  userChoice: Promise<{ outcome: string }>
+}
+
+const isNative = () => Capacitor.isNativePlatform()
+const isStandalone = () =>
+  typeof window !== 'undefined' &&
+  (window.matchMedia('(display-mode: standalone)').matches ||
+    window.matchMedia('(display-mode: fullscreen)').matches ||
+    (navigator as unknown as { standalone?: boolean }).standalone === true)
+const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent)
+
+function exitApp() {
+  if (isNative()) void CapApp.exitApp()
+  else window.close()
+}
+
+function MenuButton({ label, onClick, tone = 'neutral' }: { label: string; onClick: () => void; tone?: 'neutral' | 'danger' | 'good' }) {
+  const colors = {
+    neutral: 'border-white/40 bg-white/10 active:bg-white/30',
+    danger: 'border-red-400/70 bg-red-700/40 active:bg-red-600/70',
+    good: 'border-emerald-300/70 bg-emerald-600/40 active:bg-emerald-500/70',
+  }[tone]
+  return (
+    <button
+      onClick={(e) => {
+        e.stopPropagation()
+        onClick()
+      }}
+      className={`rounded border-2 px-[1.2em] py-[0.6em] text-[clamp(7px,1.8vmin,12px)] text-white ${colors}`}
+    >
+      {label}
+    </button>
+  )
+}
+
+function ExitButton() {
+  const [armed, setArmed] = useState(false)
+  if (!isNative() && !isStandalone()) return null
+  return (
+    <MenuButton
+      tone="danger"
+      label={armed ? 'TAP AGAIN TO EXIT' : 'EXIT GAME'}
+      onClick={() => {
+        if (armed) exitApp()
+        else {
+          setArmed(true)
+          setTimeout(() => setArmed(false), 2500)
+        }
+      }}
+    />
+  )
+}
+
+function InstallButton({ prompt }: { prompt: InstallEvent | null }) {
+  const [hint, setHint] = useState(false)
+  if (isNative() || isStandalone() || (!prompt && !isIOS())) return null
+  return (
+    <>
+      <MenuButton
+        tone="good"
+        label="INSTALL APP"
+        onClick={() => {
+          if (prompt) void prompt.prompt()
+          else setHint(true)
+        }}
+      />
+      {hint && (
+        <p className="max-w-[80%] text-[clamp(6px,1.5vmin,10px)] leading-relaxed text-emerald-200">
+          TAP THE SHARE ICON, THEN "ADD TO HOME SCREEN"
+        </p>
+      )}
+    </>
+  )
+}
+
 function Btn({ children }: { children: React.ReactNode }) {
   return (
     <div className="blink rounded-md border-b-4 border-red-900 bg-red-500 px-[1.4em] py-[0.8em] text-[clamp(10px,2.4vmin,18px)] text-white shadow-lg">
@@ -240,6 +318,8 @@ export default function App() {
   const [hud, setHud] = useState<Hud>(INITIAL)
   const [muted, setMuted] = useState(settings.muted)
   const [showSettings, setShowSettings] = useState(false)
+  const [installPrompt, setInstallPrompt] = useState<InstallEvent | null>(null)
+  const stageRef = useRef<HTMLDivElement>(null)
   const settingsOpen = useRef(false)
   settingsOpen.current = showSettings
   const touch = typeof window !== 'undefined' && (navigator.maxTouchPoints > 0 || 'ontouchstart' in window)
@@ -248,9 +328,46 @@ export default function App() {
     const g = new Game(canvasRef.current!, setHud)
     gameRef.current = g
     g.sfx.applySettings()
+    // Fill the whole screen: match the world's visible width to the stage's aspect ratio.
+    const stage = stageRef.current!
+    const fit = () => {
+      if (stage.clientHeight > 0) g.resize(stage.clientWidth / stage.clientHeight)
+    }
+    fit()
+    const ro = new ResizeObserver(fit)
+    ro.observe(stage)
     return () => {
+      ro.disconnect()
       g.destroy()
       gameRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    const onPrompt = (e: Event) => {
+      e.preventDefault()
+      setInstallPrompt(e as InstallEvent)
+    }
+    const onInstalled = () => setInstallPrompt(null)
+    window.addEventListener('beforeinstallprompt', onPrompt)
+    window.addEventListener('appinstalled', onInstalled)
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onPrompt)
+      window.removeEventListener('appinstalled', onInstalled)
+    }
+  }, [])
+
+  // Android back button: close settings -> pause -> exit
+  useEffect(() => {
+    if (!isNative()) return
+    const sub = CapApp.addListener('backButton', () => {
+      const g = gameRef.current
+      if (settingsOpen.current) setShowSettings(false)
+      else if (g && g.status === 'playing') g.pause()
+      else exitApp()
+    })
+    return () => {
+      void sub.then((s) => s.remove())
     }
   }, [])
 
@@ -311,11 +428,8 @@ export default function App() {
   const hudText = 'text-[clamp(7px,1.9vmin,14px)] leading-tight text-white drop-shadow-[2px_2px_0_rgba(0,0,0,0.7)]'
 
   return (
-    <div className="flex h-full w-full items-center justify-center bg-slate-950">
-      <div
-        className="relative overflow-hidden bg-sky-400 shadow-2xl"
-        style={{ width: 'min(100vw, calc(100dvh * 640 / 352))', aspectRatio: '640 / 352' }}
-      >
+    <div className="h-full w-full bg-slate-950">
+      <div ref={stageRef} className="relative h-full w-full overflow-hidden bg-sky-400">
         <canvas ref={canvasRef} className="h-full w-full" />
 
         {/* HUD */}
@@ -383,7 +497,11 @@ export default function App() {
             </h1>
             <Btn>{touch ? 'TAP TO START' : 'PRESS START'}</Btn>
             {hud.best > 0 && <p className="text-[clamp(7px,1.8vmin,12px)] text-amber-200">BEST {pad(hud.best, 6)}</p>}
-            <SettingsLink onOpen={() => setShowSettings(true)} />
+            <div className="flex flex-wrap items-center justify-center gap-[2vmin]">
+              <SettingsLink onOpen={() => setShowSettings(true)} />
+              <InstallButton prompt={installPrompt} />
+              <ExitButton />
+            </div>
             <p className="text-[clamp(6px,1.5vmin,10px)] leading-relaxed text-slate-300">
               {touch ? 'DRAG LEFT SIDE TO MOVE · TAP RIGHT SIDE TO JUMP' : 'ARROWS / WASD MOVE · SPACE JUMP · SHIFT RUN · P PAUSE'}
             </p>
@@ -394,7 +512,10 @@ export default function App() {
           <Panel onTap={act}>
             <h2 className="text-[clamp(14px,4.5vmin,32px)]">PAUSED</h2>
             <Btn>RESUME</Btn>
-            <SettingsLink onOpen={() => setShowSettings(true)} />
+            <div className="flex flex-wrap items-center justify-center gap-[2vmin]">
+              <SettingsLink onOpen={() => setShowSettings(true)} />
+              <ExitButton />
+            </div>
           </Panel>
         )}
 

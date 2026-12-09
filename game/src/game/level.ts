@@ -1,7 +1,11 @@
 export const TS = 32;
 export const ROWS = 11;
 export const COLS = 176;
-export const VW = 640;
+/** Visible world width. Adjusted at runtime so the game fills the whole screen at any aspect ratio. */
+export let VW = 640;
+export function setViewWidth(w: number) {
+  VW = w;
+}
 export const VH = ROWS * TS;
 
 export const T = {
