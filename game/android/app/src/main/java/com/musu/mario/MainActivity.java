@@ -1,4 +1,4 @@
-﻿package com.musu.mario;
+package com.musu.mario;
 
 import android.os.Build;
 import android.os.Bundle;
