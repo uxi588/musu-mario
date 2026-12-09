@@ -51,43 +51,118 @@ export class Sfx {
     o.stop(start + dur + 0.02);
   }
 
-  play(name: SfxName) {
-    if (!this.ctx || this.muted) return;
-    const t = this.ctx.currentTime;
-    switch (name) {
-      case 'jump':
-        this.tone(300, t, 0.2, 'square', 0.12, 700);
-        break;
-      case 'coin':
-        this.tone(988, t, 0.08, 'square', 0.1);
-        this.tone(1319, t + 0.07, 0.25, 'square', 0.1);
-        break;
-      case 'stomp':
-        this.tone(220, t, 0.12, 'square', 0.14, 90);
-        break;
-      case 'bump':
-        this.tone(130, t, 0.1, 'triangle', 0.2, 80);
-        break;
-      case 'break':
-        this.tone(200, t, 0.2, 'sawtooth', 0.1, 40);
-        break;
-      case 'hurt':
-        this.tone(400, t, 0.3, 'sawtooth', 0.12, 100);
-        break;
-      case 'power':
-        [523, 659, 784, 1047, 1319].forEach((f, i) => this.tone(f, t + i * 0.06, 0.12, 'square', 0.1));
-        break;
-      case 'die':
-        [494, 466, 440, 415, 392, 330, 262].forEach((f, i) => this.tone(f, t + i * 0.1, 0.16, 'square', 0.12));
-        break;
-      case 'win':
-        [523, 659, 784, 1047, 784, 1047, 1319, 1568].forEach((f, i) =>
-          this.tone(f, t + i * 0.12, 0.2, 'square', 0.11),
-        );
-        break;
+  /** Tone with a wobble (vibrato) on the pitch - gives the cartoony "boing"/"wah" feel. */
+  private wobble(freq: number, start: number, dur: number, type: OscillatorType, vol: number, rate: number, depth: number, end?: number) {
+    if (!this.ctx || !this.master) return;
+    const o = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    const lfo = this.ctx.createOscillator();
+    const lg = this.ctx.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(freq, start);
+    if (end) o.frequency.exponentialRampToValueAtTime(end, start + dur);
+    lfo.frequency.value = rate;
+    lg.gain.value = depth;
+    lfo.connect(lg);
+    lg.connect(o.frequency);
+    g.gain.setValueAtTime(vol, start);
+    g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+    o.connect(g);
+    g.connect(this.master);
+    o.start(start);
+    lfo.start(start);
+    o.stop(start + dur + 0.02);
+    lfo.stop(start + dur + 0.02);
+  }
+
+  /** Filtered noise burst (raspberries, crashes, pops). */
+  private noise(start: number, dur: number, vol: number, freq: number, q = 1) {
+    if (!this.ctx || !this.master) return;
+    const n = Math.floor(this.ctx.sampleRate * dur);
+    const buf = this.ctx.createBuffer(1, n, this.ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const f = this.ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    f.frequency.value = freq;
+    f.Q.value = q;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(vol, start);
+    g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+    src.connect(f);
+    f.connect(g);
+    g.connect(this.master);
+    src.start(start);
+  }
+
+  private say(text: string, pitch: number, rate = 1.1) {
+    try {
+      const s = window.speechSynthesis;
+      if (!s || this.muted) return;
+      s.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      u.pitch = pitch;
+      u.rate = rate;
+      u.volume = 0.9;
+      s.speak(u);
+    } catch {
+      /* speech not available - ignore */
     }
   }
 
+  play(name: SfxName) {
+    if (!this.ctx || this.muted) return;
+    const t = this.ctx.currentTime;
+    const r = 0.9 + Math.random() * 0.25; // random pitch so repeats never sound the same
+    switch (name) {
+      case 'jump': // BOING
+        this.wobble(220 * r, t, 0.32, 'sine', 0.3, 28, 60, 640 * r);
+        this.tone(440 * r, t + 0.02, 0.2, 'square', 0.05, 1100 * r);
+        break;
+      case 'coin': // cash-register "ba-DING!" with a squeak
+        this.tone(1319, t, 0.07, 'square', 0.08);
+        this.tone(1760, t + 0.06, 0.3, 'triangle', 0.14);
+        this.tone(2637 * r, t + 0.06, 0.12, 'sine', 0.05);
+        break;
+      case 'stomp': // squeaky-toy SQUEEEK + pop
+        this.wobble(900 * r, t, 0.16, 'square', 0.1, 40, 120, 2200);
+        this.noise(t, 0.05, 0.25, 1500, 2);
+        this.tone(160, t + 0.02, 0.1, 'sine', 0.25, 60);
+        break;
+      case 'bump': // cartoon BONK
+        this.tone(180, t, 0.12, 'sine', 0.35, 70);
+        this.noise(t, 0.04, 0.2, 900, 3);
+        this.tone(1400, t, 0.05, 'triangle', 0.08, 500);
+        break;
+      case 'break': // crash + falling tinkle
+        this.noise(t, 0.25, 0.3, 1800, 0.7);
+        [1568, 1319, 1047, 880].forEach((f, i) => this.tone(f * r, t + 0.05 + i * 0.05, 0.1, 'triangle', 0.07));
+        break;
+      case 'hurt': // sad trombone "waah waah" + raspberry
+        this.wobble(330, t, 0.28, 'sawtooth', 0.12, 9, 14, 290);
+        this.wobble(290, t + 0.3, 0.45, 'sawtooth', 0.12, 9, 14, 160);
+        this.noise(t + 0.55, 0.2, 0.18, 220, 4);
+        break;
+      case 'power': // slide whistle up + sparkle
+        this.wobble(300, t, 0.45, 'sine', 0.22, 12, 20, 2200);
+        [1568, 1976, 2349, 3136].forEach((f, i) => this.tone(f, t + 0.45 + i * 0.05, 0.1, 'triangle', 0.06));
+        break;
+      case 'die': // slide whistle down, wah-wah-wah, boing
+        this.wobble(1500, t, 0.7, 'sine', 0.22, 10, 30, 120);
+        [392, 370, 349, 294].forEach((f, i) => this.wobble(f, t + 0.8 + i * 0.28, 0.26, 'sawtooth', 0.1, 8, 10, f * 0.93));
+        this.noise(t + 1.95, 0.3, 0.2, 200, 4);
+        this.say('Noooo!', 1.8);
+        break;
+      case 'win': // fanfare + party horn + cheer
+        [523, 659, 784, 1047, 784, 1047, 1319, 1568].forEach((f, i) => this.tone(f, t + i * 0.12, 0.2, 'square', 0.1));
+        this.wobble(500, t + 1.0, 0.5, 'sawtooth', 0.12, 14, 25, 700);
+        this.noise(t + 1.0, 0.6, 0.12, 4000, 0.6);
+        this.say('Yay! Musu wins!', 1.9, 1.2);
+        break;
+    }
+  }
   startMusic() {
     if (!this.ctx || this.musicOn) return;
     this.musicOn = true;
