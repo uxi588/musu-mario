@@ -32,3 +32,25 @@ canvas {
 .blink {
   animation: blink 1s steps(2, start) infinite;
 }
+
+.portrait-only {
+  display: none;
+}
+@media (orientation: portrait) {
+  .portrait-only {
+    display: flex;
+  }
+}
+
+@keyframes hint-fade {
+  0%,
+  70% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+.touch-hint {
+  animation: hint-fade 5s ease-out forwards;
+}
