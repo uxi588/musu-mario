@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 
@@ -69,3 +69,11 @@ jobs:
         with:
           name: musu-mario-debug-apk
           path: game/android/app/build/outputs/apk/debug/*.apk
+      - name: Publish APK as release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp game/android/app/build/outputs/apk/debug/app-debug.apk musu-mario.apk
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest musu-mario.apk --title "Musu Mario (latest APK)" --notes "Debug APK built from commit ${GITHUB_SHA::7}. Enable 'install unknown apps' on your phone to install."
